@@ -7,15 +7,20 @@ import os
 import shutil
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from functools import lru_cache
+from threading import BoundedSemaphore
 from typing import Any
 
-import yt_dlp
 import requests
+import yt_dlp
+from anyio import CancelScope, create_task_group
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.types import Receive, Scope, Send
 from ytmusicapi import YTMusic
 
 
@@ -107,20 +112,33 @@ def _search_sync(query: str, limit: int) -> list[Track]:
     return tracks[:limit]
 
 
+class _QuietExtractorLogger:
+    """Extractor diagnostics can contain signed media URLs. Do not emit them."""
+
+    def debug(self, message: str) -> None:
+        pass
+
+    warning = error = debug
+
+
 def _resolve_stream_sync(video_id: str) -> StreamResponse:
     now = time.monotonic()
     cached = _stream_cache.get(video_id)
     if cached and cached[0] > now:
         return cached[1]
     info = None
-    errors: list[str] = []
+    provider_blocked = False
     for player_client in YOUTUBE_PLAYER_CLIENTS:
         options = {
             "quiet": True,
+            "logger": _QuietExtractorLogger(),
             "no_warnings": True,
             "skip_download": True,
             "format": "bestaudio/best",
             "noplaylist": True,
+            "socket_timeout": 10,
+            "retries": 1,
+            "extractor_retries": 1,
             "extractor_args": {"youtube": {"player_client": [player_client]}},
         }
         try:
@@ -129,27 +147,33 @@ def _resolve_stream_sync(video_id: str) -> StreamResponse:
             if info:
                 break
         except Exception as exc:
-            errors.append(f"{player_client}: {exc}")
+            # Extractor errors can contain signed URLs. Only expose a safe category.
+            provider_blocked = provider_blocked or "Sign in to confirm" in str(exc) or "not a bot" in str(exc)
     if not info:
-        detail = errors[-1] if errors else "Không có player client khả dụng"
-        if "Sign in to confirm" in detail or "not a bot" in detail:
-            detail = "YouTube đang chặn IP Render (bot check); hãy thử lại hoặc dùng player client khác"
+        detail = "YouTube yêu cầu xác minh" if provider_blocked else "Không lấy được luồng âm thanh từ nhà cung cấp"
         raise HTTPException(status_code=502, detail=detail)
-    formats = [f for f in info.get("formats", []) if f.get("url") and f.get("acodec") != "none"]
-    if not formats and info.get("url"):
-        formats = [info]
-    if not formats:
-        raise HTTPException(status_code=404, detail="Video không có audio stream khả dụng")
-    # Prefer formats that common ESP32 audio decoders can consume directly.
-    # AAC in an MP4 container is broadly supported by ESP32 audio players.
-    # Prefer it over Opus/WebM, which many Xiaozhi builds cannot decode.
-    def format_score(fmt: dict[str, Any]) -> tuple[int, float]:
-        codec = fmt.get("acodec", "")
-        preference = 3 if codec.startswith("mp4a") else 2 if codec.startswith("mp3") else 1
-        return preference, float(fmt.get("abr") or fmt.get("tbr") or 0)
+    try:
+        if not isinstance(info, dict) or not isinstance(info.get("formats", []), list):
+            raise ValueError("invalid provider format list")
+        formats = [f for f in info.get("formats", []) if f.get("url") and f.get("acodec") != "none"]
+        if not formats and info.get("url") and info.get("acodec") != "none":
+            formats = [info]
+        if not formats:
+            raise HTTPException(status_code=404, detail="Video không có audio stream khả dụng")
+        # Prefer formats that common ESP32 audio decoders can consume directly.
+        # AAC in an MP4 container is broadly supported by ESP32 audio players.
+        # Prefer it over Opus/WebM, which many Xiaozhi builds cannot decode.
+        def format_score(fmt: dict[str, Any]) -> tuple[int, float]:
+            codec = fmt.get("acodec", "")
+            preference = 3 if codec.startswith("mp4a") else 2 if codec.startswith("mp3") else 1
+            return preference, float(fmt.get("abr") or fmt.get("tbr") or 0)
 
-    chosen = max(formats, key=format_score)
-    response = StreamResponse(videoId=video_id, url=chosen["url"], mimeType=chosen.get("mime_type"), bitrate=int(chosen["abr"]) if chosen.get("abr") else None, expiresIn=STREAM_TTL)
+        chosen = max(formats, key=format_score)
+        response = StreamResponse(videoId=video_id, url=chosen["url"], mimeType=chosen.get("mime_type"), bitrate=int(chosen["abr"]) if chosen.get("abr") else None, expiresIn=STREAM_TTL)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        # A malformed upstream payload is not an application failure. Do not
+        # expose validation details, which can contain temporary source URLs.
+        raise HTTPException(status_code=502, detail="Dữ liệu âm thanh từ nhà cung cấp không hợp lệ") from None
     _stream_cache[video_id] = (now + STREAM_TTL, response)
     return response
 
@@ -193,11 +217,34 @@ async def xiaozhi_stream_pcm(request: Request, song: str = Query(min_length=1, m
     )
 
 
+# The executor starts threads lazily. Its slots belong to the actual jobs:
+# cancelling an HTTP wait cannot stop an extractor that is already running.
+RESOLVE_WORKERS = 4
+RESOLVE_TIMEOUT = 30
+_resolver_pool = ThreadPoolExecutor(max_workers=RESOLVE_WORKERS, thread_name_prefix="stream-resolver")
+_resolver_slots = BoundedSemaphore(RESOLVE_WORKERS)
+
+
+async def _resolve_stream(video_id: str) -> StreamResponse:
+    if not _resolver_slots.acquire(blocking=False):
+        raise HTTPException(status_code=503, detail="Bộ phân giải âm thanh đang bận")
+    try:
+        job = _resolver_pool.submit(_resolve_stream_sync, video_id)
+    except BaseException:
+        _resolver_slots.release()
+        raise
+    job.add_done_callback(lambda _: _resolver_slots.release())
+    try:
+        return await asyncio.wait_for(asyncio.wrap_future(job), timeout=RESOLVE_TIMEOUT)
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=502, detail="Nhà cung cấp âm thanh không phản hồi") from None
+
+
 @app.get("/api/stream/{video_id}", response_model=StreamResponse)
 async def stream(video_id: str) -> StreamResponse:
     if len(video_id) < 6 or len(video_id) > 20 or not video_id.replace("-", "").replace("_", "").isalnum():
         raise HTTPException(status_code=400, detail="video_id không hợp lệ")
-    return await asyncio.to_thread(_resolve_stream_sync, video_id)
+    return await _resolve_stream(video_id)
 
 
 @app.get("/api/audio/{video_id}")
@@ -205,15 +252,18 @@ async def audio(video_id: str, request: Request) -> StreamingResponse:
     """Proxy actual audio bytes so simple ESP32 HTTP clients can decode them."""
     if len(video_id) < 6 or len(video_id) > 20 or not video_id.replace("-", "").replace("_", "").isalnum():
         raise HTTPException(status_code=400, detail="video_id không hợp lệ")
-    stream_info = await asyncio.to_thread(_resolve_stream_sync, video_id)
+    stream_info = await _resolve_stream(video_id)
     headers = {"User-Agent": "Mozilla/5.0", "Accept": "*/*"}
     if request.headers.get("range"):
         headers["Range"] = request.headers["range"]
+    upstream = None
     try:
         upstream = await asyncio.to_thread(requests.get, stream_info.url, headers=headers, stream=True, timeout=20)
         upstream.raise_for_status()
-    except requests.RequestException as exc:
-        raise HTTPException(status_code=502, detail=f"Không mở được audio stream: {exc}") from exc
+    except requests.RequestException:
+        if upstream is not None:
+            upstream.close()
+        raise HTTPException(status_code=502, detail="Không mở được audio stream") from None
     response_headers = {k: v for k, v in (("Content-Length", upstream.headers.get("Content-Length")), ("Content-Range", upstream.headers.get("Content-Range")), ("Accept-Ranges", upstream.headers.get("Accept-Ranges", "bytes")), ("Cache-Control", "no-store")) if v}
     codec = stream_info.mimeType or ""
     media_type = upstream.headers.get("Content-Type") or ("audio/mp4" if "mp4" in codec else "audio/mpeg")
@@ -234,27 +284,88 @@ async def audio(video_id: str, request: Request) -> StreamingResponse:
     return StreamingResponse(body(), media_type=media_type, headers=response_headers, status_code=206 if upstream.status_code == 206 else 200)
 
 
-def _mp3_body(video_id: str):
-    if not shutil.which("ffmpeg"):
-        raise RuntimeError("FFmpeg chưa được cài trên server")
-    info = _resolve_stream_sync(video_id)
-    process = subprocess.Popen(
-        ["ffmpeg", "-loglevel", "error", "-i", info.url, "-vn", "-codec:a", "libmp3lame", "-b:a", "128k", "-f", "mp3", "pipe:1"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    try:
-        assert process.stdout is not None
-        for chunk in iter(lambda: process.stdout.read(32 * 1024), b""):
-            yield chunk
-    finally:
-        if process.poll() is None:
+FFMPEG_READ_TIMEOUT = 20  # seconds without any output, not a limit on song length
+FFMPEG_STOP_TIMEOUT = 3
+
+
+async def _stop_ffmpeg(process: asyncio.subprocess.Process) -> None:
+    if process.returncode is None:
+        with suppress(ProcessLookupError):
             process.terminate()
-        try:
-            process.wait(timeout=3)
-        except subprocess.TimeoutExpired:
+    # Drain stdout while waiting: waiting on a child with a full pipe can hang.
+    try:
+        await asyncio.wait_for(process.communicate(), timeout=FFMPEG_STOP_TIMEOUT)
+    except asyncio.TimeoutError:
+        with suppress(ProcessLookupError):
             process.kill()
-            process.wait()
+        await process.communicate()
+
+
+class _MP3Response(StreamingResponse):
+    def __init__(self, ffmpeg: str, url: str) -> None:
+        super().__init__((), media_type="audio/mpeg", headers={"Cache-Control": "no-store", "Accept-Ranges": "none"})
+        self.ffmpeg = ffmpeg
+        self.url = url
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # A single listener covers both startup and streaming. Relying on the
+        # default listener would leave the child running during preflight.
+        async with create_task_group() as group:
+            async def watch_disconnect() -> None:
+                await self.listen_for_disconnect(receive)
+                group.cancel_scope.cancel()
+
+            group.start_soon(watch_disconnect)
+            try:
+                await self._transcode(send)
+            except HTTPException as exc:
+                # Only startup errors use HTTPException; headers are not sent yet.
+                response = JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+                await response(scope, receive, send)
+            finally:
+                group.cancel_scope.cancel()
+
+    async def _transcode(self, send: Send) -> None:
+        try:
+            with CancelScope(shield=True):
+                process = await asyncio.create_subprocess_exec(
+                    self.ffmpeg, "-nostdin", "-loglevel", "error",
+                    "-rw_timeout", str(FFMPEG_READ_TIMEOUT * 1_000_000), "-i", self.url,
+                    "-vn", "-codec:a", "libmp3lame", "-b:a", "128k", "-f", "mp3",
+                    "-id3v2_version", "0", "pipe:1",  # Do not emit a header for empty audio.
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                )
+        except OSError:
+            raise HTTPException(status_code=503, detail="Không khởi động được FFmpeg") from None
+
+        try:
+            reader = process.stdout
+            assert reader is not None
+            try:
+                first = await asyncio.wait_for(reader.read(32 * 1024), timeout=FFMPEG_READ_TIMEOUT)
+            except (OSError, asyncio.TimeoutError):
+                first = b""
+            if not first:
+                raise HTTPException(status_code=502, detail="Không nhận được dữ liệu MP3")
+
+            async def chunks():
+                yield first
+                while chunk := await asyncio.wait_for(reader.read(32 * 1024), timeout=FFMPEG_READ_TIMEOUT):
+                    yield chunk
+                # EOF alone is not proof of success; do not send a normal
+                # ASGI terminator after truncated output from a failed encoder.
+                try:
+                    status = await asyncio.wait_for(process.wait(), timeout=FFMPEG_STOP_TIMEOUT)
+                except asyncio.TimeoutError:
+                    raise RuntimeError("FFmpeg did not exit after output closed") from None
+                if status != 0:
+                    raise RuntimeError("FFmpeg did not finish the audio stream")
+
+            self.body_iterator = chunks()
+            await super().stream_response(send)
+        finally:
+            with CancelScope(shield=True):
+                await _stop_ffmpeg(process)
 
 
 @app.get("/stream/{video_id}.mp3")
@@ -262,6 +373,8 @@ async def mp3_stream(video_id: str) -> StreamingResponse:
     """Transcode the provider stream to MP3 for XiaoZhi's libhelix-mp3."""
     if len(video_id) < 6 or len(video_id) > 20 or not video_id.replace("-", "").replace("_", "").isalnum():
         raise HTTPException(status_code=400, detail="video_id không hợp lệ")
-    if not shutil.which("ffmpeg"):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
         raise HTTPException(status_code=503, detail="MP3 stream cần FFmpeg trên server")
-    return StreamingResponse(await asyncio.to_thread(lambda: _mp3_body(video_id)), media_type="audio/mpeg", headers={"Cache-Control": "no-store", "Accept-Ranges": "none"})
+    info = await _resolve_stream(video_id)
+    return _MP3Response(ffmpeg, info.url)

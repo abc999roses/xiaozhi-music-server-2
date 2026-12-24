@@ -110,15 +110,21 @@ class _TTLCache(Generic[T]):
         return len(self._entries)
 
     def get(self, key: str) -> T | None:
+        entry = self.get_with_ttl(key)
+        return None if entry is None else entry[0]
+
+    def get_with_ttl(self, key: str) -> tuple[T, float] | None:
+        """Return the value and its remaining lifetime in seconds."""
         with self._lock:
             entry = self._entries.get(key)
             if entry is None:
                 return None
-            if entry[0] <= time.monotonic():
+            remaining = entry[0] - time.monotonic()
+            if remaining <= 0:
                 del self._entries[key]
                 return None
             self._entries.move_to_end(key)
-            return entry[1]
+            return entry[1], remaining
 
     def set(self, key: str, value: T, ttl: float) -> None:
         with self._lock:
@@ -178,8 +184,16 @@ class _QuietExtractorLogger:
     warning = error = debug
 
 
+def _cached_stream(video_id: str) -> StreamResponse | None:
+    entry = _stream_cache.get_with_ttl(video_id)
+    if entry is None:
+        return None
+    response, remaining = entry
+    return response.model_copy(update={"expiresIn": int(remaining)})
+
+
 def _resolve_stream_sync(video_id: str) -> StreamResponse:
-    cached = _stream_cache.get(video_id)
+    cached = _cached_stream(video_id)
     if cached is not None:
         return cached
     info = None
@@ -282,7 +296,7 @@ _resolver_slots = BoundedSemaphore(RESOLVE_WORKERS)
 
 
 async def _resolve_stream(video_id: str) -> StreamResponse:
-    cached = _stream_cache.get(video_id)
+    cached = _cached_stream(video_id)
     if cached is not None:
         return cached  # No provider call, so no worker slot is needed.
     if not _resolver_slots.acquire(blocking=False):

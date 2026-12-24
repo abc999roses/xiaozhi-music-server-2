@@ -56,6 +56,15 @@ class CacheTests(unittest.TestCase):
         cache.set("c", 3, 60)
         self.assertEqual([cache.get(key) for key in "abc"], [1, None, 3])
 
+    def test_cached_stream_reports_remaining_lifetime(self):
+        self.addCleanup(service._stream_cache.clear)
+        stream = service.StreamResponse(videoId="demo_123-xy", url="https://audio.invalid/demo", expiresIn=180)
+        with patch.object(service.time, "monotonic", return_value=1000.0) as clock:
+            service._stream_cache.set("demo_123-xy", stream, 180)
+            clock.return_value = 1120.0
+            self.assertEqual(service._cached_stream("demo_123-xy").expiresIn, 60)
+        self.assertEqual(stream.expiresIn, 180, "cached value was modified")
+
 
 if __name__ == "__main__":
     unittest.main()

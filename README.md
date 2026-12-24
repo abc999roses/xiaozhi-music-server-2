@@ -49,7 +49,7 @@ All three routes that resolve source audio share four extractor slots per server
 | Variable | Default | Meaning / Ý nghĩa |
 |---|---|---|
 | `PORT` | `10000` | Container listener / Cổng bên trong container. Map the host port accordingly. |
-| `CORS_ORIGINS` | `*` | Browser origins, comma-separated without spaces / Các origin cho trình duyệt, phân tách bằng dấu phẩy, không có khoảng trắng. |
+| `CORS_ORIGINS` | `*` | Browser origins, comma-separated / Các origin cho trình duyệt, phân tách bằng dấu phẩy. |
 | `SEARCH_CACHE_TTL` | `300` | In-process metadata cache lifetime, seconds / Thời gian cache kết quả tìm kiếm trong tiến trình (giây). |
 | `STREAM_CACHE_TTL` | `180` | In-process URL cache lifetime, seconds / Thời gian cache URL trong tiến trình (giây); not a guarantee of provider URL validity. |
 | `YOUTUBE_PLAYER_CLIENTS` | `tv_embedded,web_safari,android_vr` | Provider integration setting in this revision / Cấu hình tích hợp của phiên bản này. |

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import shutil
 import subprocess
@@ -22,6 +23,28 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 from ytmusicapi import YTMusic
+
+
+logger = logging.getLogger("music_server")
+
+
+def _int_env(name: str, default: int, minimum: int = 0) -> int:
+    """Read an integer setting. A typo must not stop the server from starting."""
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+        if value < minimum:
+            raise ValueError
+    except ValueError:
+        logger.warning("Ignoring %s: expected an integer of at least %d, using %d", name, minimum, default)
+        return default
+    return value
+
+
+def _list_env(name: str, default: str) -> list[str]:
+    return [item.strip() for item in os.getenv(name, default).split(",") if item.strip()]
 
 
 class Track(BaseModel):
@@ -60,7 +83,7 @@ def public_base_url(request: Request) -> str:
 app = FastAPI(title="Lightweight Music Server", version="1.0.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.getenv("CORS_ORIGINS", "*").split(","),
+    allow_origins=_list_env("CORS_ORIGINS", "*"),
     allow_methods=["GET"],
     allow_headers=["*"],
 )
@@ -73,13 +96,9 @@ def music_client() -> YTMusic:
 
 _search_cache: dict[str, tuple[float, list[Track]]] = {}
 _stream_cache: dict[str, tuple[float, StreamResponse]] = {}
-SEARCH_TTL = int(os.getenv("SEARCH_CACHE_TTL", "300"))
-STREAM_TTL = int(os.getenv("STREAM_CACHE_TTL", "180"))
-YOUTUBE_PLAYER_CLIENTS = [
-    client.strip()
-    for client in os.getenv("YOUTUBE_PLAYER_CLIENTS", "tv_embedded,web_safari,android_vr").split(",")
-    if client.strip()
-]
+SEARCH_TTL = _int_env("SEARCH_CACHE_TTL", 300)
+STREAM_TTL = _int_env("STREAM_CACHE_TTL", 180)
+YOUTUBE_PLAYER_CLIENTS = _list_env("YOUTUBE_PLAYER_CLIENTS", "tv_embedded,web_safari,android_vr")
 
 
 def _thumbnail(item: dict[str, Any]) -> str | None:

@@ -10,4 +10,4 @@ services:
     environment:
       - PORT=10000
       - CORS_ORIGINS=*
-      - YOUTUBE_PLAYER_CLIENTS=tv_embedded,web_safari,android_vr
+      - YOUTUBE_PLAYER_CLIENTS=default,web_safari,android_vr

@@ -88,6 +88,13 @@ class ProviderDataTests(unittest.TestCase):
                 stream = self.resolve([{"url": "https://audio.invalid/demo", "acodec": codec, "ext": ext}])
                 self.assertEqual(stream.mimeType, expected)
 
+    def test_default_player_clients_exist_in_the_pinned_extractor(self):
+        try:
+            from yt_dlp.extractor.youtube._base import INNERTUBE_CLIENTS
+        except ImportError:
+            self.skipTest("extractor internals moved or not installed")
+        self.assertLessEqual(set(service.YOUTUBE_PLAYER_CLIENTS) - {"default"}, set(INNERTUBE_CLIENTS))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -154,7 +154,7 @@ _search_cache: _TTLCache[list[Track]] = _TTLCache(CACHE_ENTRIES)
 _stream_cache: _TTLCache[StreamResponse] = _TTLCache(CACHE_ENTRIES)
 SEARCH_TTL = _int_env("SEARCH_CACHE_TTL", 300)
 STREAM_TTL = _int_env("STREAM_CACHE_TTL", 180)
-YOUTUBE_PLAYER_CLIENTS = _list_env("YOUTUBE_PLAYER_CLIENTS", "tv_embedded,web_safari,android_vr")
+YOUTUBE_PLAYER_CLIENTS = _list_env("YOUTUBE_PLAYER_CLIENTS", "default,web_safari,android_vr")
 
 
 def _thumbnail(item: dict[str, Any]) -> str | None:

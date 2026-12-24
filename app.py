@@ -196,6 +196,17 @@ class _QuietExtractorLogger:
     warning = error = debug
 
 
+# yt-dlp describes a format by file extension, not by MIME type.
+AUDIO_MIME_TYPES = {
+    "m4a": "audio/mp4",
+    "mp4": "audio/mp4",
+    "webm": "audio/webm",
+    "mp3": "audio/mpeg",
+    "ogg": "audio/ogg",
+    "opus": "audio/ogg",
+}
+
+
 def _cached_stream(video_id: str) -> StreamResponse | None:
     entry = _stream_cache.get_with_ttl(video_id)
     if entry is None:
@@ -251,7 +262,7 @@ def _resolve_stream_sync(video_id: str) -> StreamResponse:
             return preference, float(fmt.get("abr") or fmt.get("tbr") or 0)
 
         chosen = max(formats, key=format_score)
-        response = StreamResponse(videoId=video_id, url=chosen["url"], mimeType=chosen.get("mime_type"), bitrate=int(chosen["abr"]) if chosen.get("abr") else None, expiresIn=STREAM_TTL)
+        response = StreamResponse(videoId=video_id, url=chosen["url"], mimeType=AUDIO_MIME_TYPES.get(chosen.get("ext")), bitrate=int(chosen["abr"]) if chosen.get("abr") else None, expiresIn=STREAM_TTL)
     except (AttributeError, TypeError, ValueError, OverflowError):
         # A malformed upstream payload is not an application failure. Do not
         # expose validation details, which can contain temporary source URLs.
@@ -349,8 +360,7 @@ async def audio(video_id: str, request: Request) -> StreamingResponse:
             upstream.close()
         raise HTTPException(status_code=502, detail="Không mở được audio stream") from None
     response_headers = {k: v for k, v in (("Content-Length", upstream.headers.get("Content-Length")), ("Content-Range", upstream.headers.get("Content-Range")), ("Accept-Ranges", upstream.headers.get("Accept-Ranges", "bytes")), ("Cache-Control", "no-store")) if v}
-    codec = stream_info.mimeType or ""
-    media_type = upstream.headers.get("Content-Type") or ("audio/mp4" if "mp4" in codec else "audio/mpeg")
+    media_type = upstream.headers.get("Content-Type") or stream_info.mimeType or "audio/mpeg"
     media_type = media_type.split(";")[0]
     def body():
         try:

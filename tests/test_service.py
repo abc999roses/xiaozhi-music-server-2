@@ -75,6 +75,19 @@ class ProviderDataTests(unittest.TestCase):
         self.assertIsNone(track.album)
         self.assertIsNone(track.thumbnail)
 
+    def resolve(self, formats):
+        service._stream_cache.clear()
+        self.addCleanup(service._stream_cache.clear)
+        with patch.object(service.yt_dlp, "YoutubeDL") as ydl:
+            ydl.return_value.__enter__.return_value.extract_info.return_value = {"formats": formats}
+            return service._resolve_stream_sync("demo_123-xy")
+
+    def test_mime_type_follows_the_chosen_container(self):
+        for ext, codec, expected in (("m4a", "mp4a.40.2", "audio/mp4"), ("webm", "opus", "audio/webm"), ("xyz", "other", None)):
+            with self.subTest(ext=ext):
+                stream = self.resolve([{"url": "https://audio.invalid/demo", "acodec": codec, "ext": ext}])
+                self.assertEqual(stream.mimeType, expected)
+
 
 if __name__ == "__main__":
     unittest.main()

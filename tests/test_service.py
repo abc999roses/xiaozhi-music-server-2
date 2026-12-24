@@ -66,5 +66,15 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(stream.expiresIn, 180, "cached value was modified")
 
 
+
+class ProviderDataTests(unittest.TestCase):
+    def test_null_metadata_does_not_break_a_track(self):
+        track = service._track({"videoId": "demo_123-xy", "title": None, "artists": None, "album": None, "thumbnails": None})
+        self.assertEqual(track.title, "Untitled")
+        self.assertEqual(track.artists, [])
+        self.assertIsNone(track.album)
+        self.assertIsNone(track.thumbnail)
+
+
 if __name__ == "__main__":
     unittest.main()

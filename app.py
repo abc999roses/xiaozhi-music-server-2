@@ -152,11 +152,11 @@ def _thumbnail(item: dict[str, Any]) -> str | None:
 
 
 def _track(item: dict[str, Any]) -> Track:
-    artists = [a.get("name", "") for a in item.get("artists", []) if a.get("name")]
+    artists = [a.get("name", "") for a in item.get("artists") or [] if a.get("name")]
     album = item.get("album")
     return Track(
         videoId=item["videoId"],
-        title=item.get("title", "Untitled"),
+        title=item.get("title") or "Untitled",
         artists=artists,
         album=album.get("name") if isinstance(album, dict) else album,
         duration=item.get("duration"),

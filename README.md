@@ -65,7 +65,9 @@ Before a separately approved deployment, identify the previous healthy revision,
 * **Render:** `render.yaml` describes a Docker web service with `/health`. In a separate staging service confirm the exact revision, runtime and health path; review Render's auto-deploy setting on the live service before any future merge. Restore the previous eligible successful deploy from the service's Deploys page if needed, verify its configuration separately, and repeat the health check. [Render rollback behavior](https://render.com/docs/rollbacks).
 * **Self-hosted:** no workflow in this repository deploys to a machine. `docker compose up -d --build` starts the service on a host you control, including a 64-bit Raspberry Pi. Try a candidate on a spare port first; do not replace a serving container to test it. Keep the previous image ID/digest and configuration until after cutover and validation. On failure, return routing to the old instance, or recreate it from the saved image and matching config, then check `/health` on the serving address. Do not rely on a fresh rebuild of an old tag as the only rollback path.
 
-The [contributor guide](CONTRIBUTING.md) records the source history and the absence of an identified project license at the review baseline. Dependency licenses and content permissions are separate. See [SECURITY.md](SECURITY.md) for private reporting.
+### License
+
+[MIT](LICENSE). The license covers this application, not its dependencies, FFmpeg or the music you play through it. See the [contributor guide](CONTRIBUTING.md) for source history and [SECURITY.md](SECURITY.md) for private reporting.
 
 ## Tiếng Việt
 
@@ -92,6 +94,6 @@ Ghi lại commit, digest image hoặc mã deploy đang tốt và cấu hình tư
 * **Render:** dùng Dockerfile và đường dẫn `/health` trong `render.yaml`. Kiểm tra cài đặt auto-deploy của service trước khi merge. Nếu cần quay lui, chọn bản deploy thành công trước đó đủ điều kiện trong **Deploys**, đối chiếu lại cấu hình và kiểm tra `/health`; rollback không khôi phục mọi cài đặt.
 * **Máy tự quản:** repo này không có workflow nào tự triển khai lên máy. Chạy `docker compose up -d --build` trên máy của bạn, kể cả Raspberry Pi 64-bit. Thử bản mới ở một cổng khác trước, không thay container đang phục vụ để kiểm thử. Giữ image tốt và cấu hình cũ đến hết quá trình xác nhận. Khi gặp lỗi, chuyển lại instance cũ hoặc tạo lại từ đúng image đã lưu; kiểm tra `/health` ở địa chỉ đang phục vụ.
 
-### Nguồn và giấy phép
+### Giấy phép
 
-Lịch sử GitHub xác nhận các commit, không xác nhận ai nắm toàn bộ quyền tác giả. Chưa tìm thấy giấy phép cấp dự án trong commit gốc được đối chiếu. Giấy phép của thư viện, FFmpeg và quyền sử dụng bản nhạc là các vấn đề riêng. Xem [CONTRIBUTING.md](CONTRIBUTING.md) trước khi nhập thêm mã hoặc phân phối image; xem [SECURITY.md](SECURITY.md) để báo lỗi riêng tư.
+[MIT](LICENSE). Giấy phép này áp dụng cho ứng dụng, không áp dụng cho thư viện phụ thuộc, FFmpeg hay bản nhạc bạn phát. Xem [CONTRIBUTING.md](CONTRIBUTING.md) để biết lịch sử mã nguồn và [SECURITY.md](SECURITY.md) để báo lỗi riêng tư.

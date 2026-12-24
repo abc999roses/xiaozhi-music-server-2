@@ -1,0 +1,19 @@
+name: Feature request / Đề xuất chức năng
+description: Suggest an improvement / Đề xuất cải tiến
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do? / Bạn đang muốn làm gì?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior / Cách hoạt động đề xuất
+  - type: input
+    id: client
+    attributes:
+      label: Affected client / Thiết bị liên quan
+      placeholder: XiaoZhi firmware and board, or browser

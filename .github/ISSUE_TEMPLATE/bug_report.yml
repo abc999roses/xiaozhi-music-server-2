@@ -1,0 +1,40 @@
+name: Bug report / Báo lỗi
+description: Something does not work / Có gì đó không hoạt động
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove signed media URLs, tokens and private addresses before posting. Report vulnerabilities privately, see SECURITY.md.
+        Xóa URL nhạc tạm thời, token và địa chỉ riêng trước khi gửi. Lỗ hổng bảo mật thì báo riêng theo SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: Commit or image version / Commit hoặc phiên bản image
+    validations:
+      required: true
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: Where does the server run? / Server chạy ở đâu?
+      options: [Docker, Render, Python virtual environment, Other / Khác]
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: Client / Thiết bị phát
+      placeholder: XiaoZhi firmware and board, or browser
+  - type: textarea
+    id: request
+    attributes:
+      label: Request and response / Yêu cầu và phản hồi
+      description: Endpoint, parameters, HTTP status and the "detail" message / Endpoint, tham số, mã HTTP và nội dung "detail"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result / Kết quả mong đợi
+    validations:
+      required: true

@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
+import re
 import shutil
 import subprocess
 import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from functools import lru_cache
-from threading import BoundedSemaphore
-from typing import Any
+from threading import BoundedSemaphore, Lock
+from typing import Any, Generic, TypeVar
 
 import requests
 import yt_dlp
@@ -22,6 +25,28 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 from ytmusicapi import YTMusic
+
+
+logger = logging.getLogger("music_server")
+
+
+def _int_env(name: str, default: int, minimum: int = 0) -> int:
+    """Read an integer setting. A typo must not stop the server from starting."""
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+        if value < minimum:
+            raise ValueError
+    except ValueError:
+        logger.warning("Ignoring %s: expected an integer of at least %d, using %d", name, minimum, default)
+        return default
+    return value
+
+
+def _list_env(name: str, default: str) -> list[str]:
+    return [item.strip() for item in os.getenv(name, default).split(",") if item.strip()]
 
 
 class Track(BaseModel):
@@ -50,8 +75,18 @@ class XiaozhiStreamResponse(BaseModel):
     video_id: str | None = None
 
 
+# Render sets RENDER_EXTERNAL_URL by itself.
+PUBLIC_BASE_URL = (os.getenv("PUBLIC_BASE_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+
+
 def public_base_url(request: Request) -> str:
-    """Build an externally reachable URL when Render terminates TLS upstream."""
+    """Return the address that the device should call for audio.
+
+    Without a configured address this relies on request headers, which any
+    client can set. That is acceptable on a LAN, not on a public server.
+    """
+    if PUBLIC_BASE_URL:
+        return PUBLIC_BASE_URL
     proto = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip()
     host = request.headers.get("x-forwarded-host", request.headers.get("host", request.url.netloc)).split(",")[0].strip()
     return f"{proto}://{host}".rstrip("/")
@@ -60,7 +95,7 @@ def public_base_url(request: Request) -> str:
 app = FastAPI(title="Lightweight Music Server", version="1.0.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.getenv("CORS_ORIGINS", "*").split(","),
+    allow_origins=_list_env("CORS_ORIGINS", "*"),
     allow_methods=["GET"],
     allow_headers=["*"],
 )
@@ -71,15 +106,55 @@ def music_client() -> YTMusic:
     return YTMusic()
 
 
-_search_cache: dict[str, tuple[float, list[Track]]] = {}
-_stream_cache: dict[str, tuple[float, StreamResponse]] = {}
-SEARCH_TTL = int(os.getenv("SEARCH_CACHE_TTL", "300"))
-STREAM_TTL = int(os.getenv("STREAM_CACHE_TTL", "180"))
-YOUTUBE_PLAYER_CLIENTS = [
-    client.strip()
-    for client in os.getenv("YOUTUBE_PLAYER_CLIENTS", "tv_embedded,web_safari,android_vr").split(",")
-    if client.strip()
-]
+T = TypeVar("T")
+
+
+class _TTLCache(Generic[T]):
+    """Bounded cache that drops the least recently used entry when full."""
+
+    def __init__(self, max_entries: int) -> None:
+        self._max_entries = max_entries
+        self._entries: OrderedDict[str, tuple[float, T]] = OrderedDict()
+        self._lock = Lock()  # Search and resolver threads share the caches.
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def get(self, key: str) -> T | None:
+        entry = self.get_with_ttl(key)
+        return None if entry is None else entry[0]
+
+    def get_with_ttl(self, key: str) -> tuple[T, float] | None:
+        """Return the value and its remaining lifetime in seconds."""
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return None
+            remaining = entry[0] - time.monotonic()
+            if remaining <= 0:
+                del self._entries[key]
+                return None
+            self._entries.move_to_end(key)
+            return entry[1], remaining
+
+    def set(self, key: str, value: T, ttl: float) -> None:
+        with self._lock:
+            self._entries[key] = (time.monotonic() + ttl, value)
+            self._entries.move_to_end(key)
+            while len(self._entries) > self._max_entries:
+                self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+
+CACHE_ENTRIES = 256
+_search_cache: _TTLCache[list[Track]] = _TTLCache(CACHE_ENTRIES)
+_stream_cache: _TTLCache[StreamResponse] = _TTLCache(CACHE_ENTRIES)
+SEARCH_TTL = _int_env("SEARCH_CACHE_TTL", 300)
+STREAM_TTL = _int_env("STREAM_CACHE_TTL", 180)
+YOUTUBE_PLAYER_CLIENTS = _list_env("YOUTUBE_PLAYER_CLIENTS", "default,web_safari,android_vr")
 
 
 def _thumbnail(item: dict[str, Any]) -> str | None:
@@ -88,11 +163,11 @@ def _thumbnail(item: dict[str, Any]) -> str | None:
 
 
 def _track(item: dict[str, Any]) -> Track:
-    artists = [a.get("name", "") for a in item.get("artists", []) if a.get("name")]
+    artists = [a.get("name", "") for a in item.get("artists") or [] if a.get("name")]
     album = item.get("album")
     return Track(
         videoId=item["videoId"],
-        title=item.get("title", "Untitled"),
+        title=item.get("title") or "Untitled",
         artists=artists,
         album=album.get("name") if isinstance(album, dict) else album,
         duration=item.get("duration"),
@@ -102,14 +177,25 @@ def _track(item: dict[str, Any]) -> Track:
 
 
 def _search_sync(query: str, limit: int) -> list[Track]:
-    now = time.monotonic()
     cached = _search_cache.get(query)
-    if cached and cached[0] > now:
-        return cached[1][:limit]
+    if cached is not None:
+        return cached[:limit]
     results = music_client().search(query, filter="songs")
     tracks = [_track(item) for item in results if item.get("videoId")]
-    _search_cache[query] = (now + SEARCH_TTL, tracks)
+    _search_cache.set(query, tracks, SEARCH_TTL)
     return tracks[:limit]
+
+
+async def _search(query: str, limit: int) -> list[Track]:
+    query = query.strip()
+    if not query:
+        raise HTTPException(status_code=400, detail="Từ khóa tìm kiếm không được để trống")
+    try:
+        return await asyncio.to_thread(_search_sync, query, limit)
+    except Exception as exc:
+        # The message can contain request details. The type is enough to triage.
+        logger.warning("Search failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Không tìm được nhạc từ nhà cung cấp") from None
 
 
 class _QuietExtractorLogger:
@@ -121,11 +207,29 @@ class _QuietExtractorLogger:
     warning = error = debug
 
 
+# yt-dlp describes a format by file extension, not by MIME type.
+AUDIO_MIME_TYPES = {
+    "m4a": "audio/mp4",
+    "mp4": "audio/mp4",
+    "webm": "audio/webm",
+    "mp3": "audio/mpeg",
+    "ogg": "audio/ogg",
+    "opus": "audio/ogg",
+}
+
+
+def _cached_stream(video_id: str) -> StreamResponse | None:
+    entry = _stream_cache.get_with_ttl(video_id)
+    if entry is None:
+        return None
+    response, remaining = entry
+    return response.model_copy(update={"expiresIn": int(remaining)})
+
+
 def _resolve_stream_sync(video_id: str) -> StreamResponse:
-    now = time.monotonic()
-    cached = _stream_cache.get(video_id)
-    if cached and cached[0] > now:
-        return cached[1]
+    cached = _cached_stream(video_id)
+    if cached is not None:
+        return cached
     info = None
     provider_blocked = False
     for player_client in YOUTUBE_PLAYER_CLIENTS:
@@ -169,12 +273,12 @@ def _resolve_stream_sync(video_id: str) -> StreamResponse:
             return preference, float(fmt.get("abr") or fmt.get("tbr") or 0)
 
         chosen = max(formats, key=format_score)
-        response = StreamResponse(videoId=video_id, url=chosen["url"], mimeType=chosen.get("mime_type"), bitrate=int(chosen["abr"]) if chosen.get("abr") else None, expiresIn=STREAM_TTL)
+        response = StreamResponse(videoId=video_id, url=chosen["url"], mimeType=AUDIO_MIME_TYPES.get(chosen.get("ext")), bitrate=int(chosen["abr"]) if chosen.get("abr") else None, expiresIn=STREAM_TTL)
     except (AttributeError, TypeError, ValueError, OverflowError):
         # A malformed upstream payload is not an application failure. Do not
         # expose validation details, which can contain temporary source URLs.
         raise HTTPException(status_code=502, detail="Dữ liệu âm thanh từ nhà cung cấp không hợp lệ") from None
-    _stream_cache[video_id] = (now + STREAM_TTL, response)
+    _stream_cache.set(video_id, response, STREAM_TTL)
     return response
 
 
@@ -186,7 +290,7 @@ async def root() -> str:
 body{font:16px system-ui;background:#10131a;color:#eef1f7;max-width:760px;margin:40px auto;padding:0 18px}h1{margin-bottom:6px}p{color:#aeb8c8}.search{display:flex;gap:8px;margin:24px 0}.search input{flex:1;padding:13px;border:1px solid #394354;border-radius:9px;background:#1a202c;color:white;font-size:16px}.search button,.play{border:0;border-radius:9px;padding:12px 16px;background:#6c7cff;color:white;cursor:pointer}.card{display:flex;gap:14px;align-items:center;background:#181e29;border-radius:12px;padding:10px;margin:9px 0}.card img{width:64px;height:64px;object-fit:cover;border-radius:7px}.meta{flex:1}.title{font-weight:650}.sub{color:#aeb8c8;font-size:13px;margin-top:4px}audio{width:100%;margin-top:22px}#status{color:#9fe3b1;min-height:22px}
 </style></head><body><h1>Music Server</h1><p>Tìm nhạc từ YouTube Music và phát qua audio proxy của server.</p>
 <div class="search"><input id="q" value="lofi" placeholder="Tên bài hát hoặc nghệ sĩ"><button onclick="search()">Tìm</button></div><div id="status"></div><div id="results"></div><audio id="player" controls></audio>
-<script>const $=id=>document.getElementById(id); async function search(){let q=$("q").value.trim();if(!q)return;$("status").textContent="Đang tìm...";try{let r=await fetch('/api/search?q='+encodeURIComponent(q));if(!r.ok)throw Error(await r.text());let items=await r.json();$("results").innerHTML=items.map(t=>`<div class="card"><img src="${t.thumbnail||''}"><div class="meta"><div class="title">${esc(t.title)}</div><div class="sub">${esc((t.artists||[]).join(', '))} · ${t.duration||''}</div></div><button class="play" onclick="play('${t.videoId}',this)">▶</button></div>`).join('');$("status").textContent=items.length+' kết quả';}catch(e){$("status").textContent='Lỗi: '+e.message}}async function play(id,button){button.textContent='…';let p=$("player");p.pause();p.removeAttribute('src');p.load();p.src='/api/audio/'+id+'?play='+Date.now();p.onplaying=()=>button.textContent='▶';p.onerror=()=>{button.textContent='▶';$("status").textContent='Không phát được audio, hãy thử lại';};try{await p.play();}catch(e){button.textContent='▶';$("status").textContent='Trình duyệt chặn phát audio: '+e.message;}}function esc(s){return String(s).replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#039;'}[c]))}search();</script></body></html>"""
+<script>const $=id=>document.getElementById(id); async function search(){let q=$("q").value.trim();if(!q)return;$("status").textContent="Đang tìm...";try{let r=await fetch('/api/search?q='+encodeURIComponent(q));if(!r.ok)throw Error(await r.text());let items=await r.json();$("results").innerHTML=items.map(t=>`<div class="card"><img src="${esc(t.thumbnail||'')}" alt=""><div class="meta"><div class="title">${esc(t.title)}</div><div class="sub">${esc((t.artists||[]).join(', '))} · ${esc(t.duration||'')}</div></div><button class="play" data-id="${esc(t.videoId)}" onclick="play(this.dataset.id,this)">▶</button></div>`).join('');$("status").textContent=items.length+' kết quả';}catch(e){$("status").textContent='Lỗi: '+e.message}}async function play(id,button){button.textContent='…';let p=$("player");p.pause();p.removeAttribute('src');p.load();p.src='/api/audio/'+encodeURIComponent(id)+'?play='+Date.now();p.onplaying=()=>button.textContent='▶';p.onerror=()=>{button.textContent='▶';$("status").textContent='Không phát được audio, hãy thử lại';};try{await p.play();}catch(e){button.textContent='▶';$("status").textContent='Trình duyệt chặn phát audio: '+e.message;}}function esc(s){return String(s).replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#039;'}[c]))}search();</script></body></html>"""
 
 
 @app.get("/health")
@@ -196,14 +300,13 @@ async def health() -> dict[str, str]:
 
 @app.get("/api/search", response_model=list[Track])
 async def search(q: str = Query(min_length=1, max_length=200), limit: int = Query(default=20, ge=1, le=50)) -> list[Track]:
-    return await asyncio.to_thread(_search_sync, q.strip(), limit)
+    return await _search(q, limit)
 
 
 @app.get("/stream_pcm", response_model=XiaozhiStreamResponse)
 async def xiaozhi_stream_pcm(request: Request, song: str = Query(min_length=1, max_length=160), artist: str = Query(default="", max_length=160)) -> XiaozhiStreamResponse:
     """Xiaozhi-compatible search contract. The returned URL is MP3."""
-    query = f"{song} {artist}".strip()
-    tracks = await asyncio.to_thread(_search_sync, query, 1)
+    tracks = await _search(f"{song.strip()} {artist.strip()}", 1)
     if not tracks:
         return XiaozhiStreamResponse(title=song, artist=artist, audio_url="")
     track = tracks[0]
@@ -226,6 +329,9 @@ _resolver_slots = BoundedSemaphore(RESOLVE_WORKERS)
 
 
 async def _resolve_stream(video_id: str) -> StreamResponse:
+    cached = _cached_stream(video_id)
+    if cached is not None:
+        return cached  # No provider call, so no worker slot is needed.
     if not _resolver_slots.acquire(blocking=False):
         raise HTTPException(status_code=503, detail="Bộ phân giải âm thanh đang bận")
     try:
@@ -240,18 +346,24 @@ async def _resolve_stream(video_id: str) -> StreamResponse:
         raise HTTPException(status_code=502, detail="Nhà cung cấp âm thanh không phản hồi") from None
 
 
+VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+
+
+def _check_video_id(video_id: str) -> None:
+    if not VIDEO_ID.fullmatch(video_id):
+        raise HTTPException(status_code=400, detail="video_id không hợp lệ")
+
+
 @app.get("/api/stream/{video_id}", response_model=StreamResponse)
 async def stream(video_id: str) -> StreamResponse:
-    if len(video_id) < 6 or len(video_id) > 20 or not video_id.replace("-", "").replace("_", "").isalnum():
-        raise HTTPException(status_code=400, detail="video_id không hợp lệ")
+    _check_video_id(video_id)
     return await _resolve_stream(video_id)
 
 
 @app.get("/api/audio/{video_id}")
 async def audio(video_id: str, request: Request) -> StreamingResponse:
     """Proxy actual audio bytes so simple ESP32 HTTP clients can decode them."""
-    if len(video_id) < 6 or len(video_id) > 20 or not video_id.replace("-", "").replace("_", "").isalnum():
-        raise HTTPException(status_code=400, detail="video_id không hợp lệ")
+    _check_video_id(video_id)
     stream_info = await _resolve_stream(video_id)
     headers = {"User-Agent": "Mozilla/5.0", "Accept": "*/*"}
     if request.headers.get("range"):
@@ -265,8 +377,7 @@ async def audio(video_id: str, request: Request) -> StreamingResponse:
             upstream.close()
         raise HTTPException(status_code=502, detail="Không mở được audio stream") from None
     response_headers = {k: v for k, v in (("Content-Length", upstream.headers.get("Content-Length")), ("Content-Range", upstream.headers.get("Content-Range")), ("Accept-Ranges", upstream.headers.get("Accept-Ranges", "bytes")), ("Cache-Control", "no-store")) if v}
-    codec = stream_info.mimeType or ""
-    media_type = upstream.headers.get("Content-Type") or ("audio/mp4" if "mp4" in codec else "audio/mpeg")
+    media_type = upstream.headers.get("Content-Type") or stream_info.mimeType or "audio/mpeg"
     media_type = media_type.split(";")[0]
     def body():
         try:
@@ -286,6 +397,8 @@ async def audio(video_id: str, request: Request) -> StreamingResponse:
 
 FFMPEG_READ_TIMEOUT = 20  # seconds without any output, not a limit on song length
 FFMPEG_STOP_TIMEOUT = 3
+MAX_TRANSCODES = _int_env("MAX_TRANSCODES", 8, minimum=1)
+_transcode_slots = BoundedSemaphore(MAX_TRANSCODES)
 
 
 async def _stop_ffmpeg(process: asyncio.subprocess.Process) -> None:
@@ -308,6 +421,16 @@ class _MP3Response(StreamingResponse):
         self.url = url
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if not _transcode_slots.acquire(blocking=False):
+            response = JSONResponse({"detail": "Server đang phát tối đa số luồng MP3"}, status_code=503)
+            await response(scope, receive, send)
+            return
+        try:
+            await self._stream(scope, receive, send)
+        finally:
+            _transcode_slots.release()
+
+    async def _stream(self, scope: Scope, receive: Receive, send: Send) -> None:
         # A single listener covers both startup and streaming. Relying on the
         # default listener would leave the child running during preflight.
         async with create_task_group() as group:
@@ -371,8 +494,7 @@ class _MP3Response(StreamingResponse):
 @app.get("/stream/{video_id}.mp3")
 async def mp3_stream(video_id: str) -> StreamingResponse:
     """Transcode the provider stream to MP3 for XiaoZhi's libhelix-mp3."""
-    if len(video_id) < 6 or len(video_id) > 20 or not video_id.replace("-", "").replace("_", "").isalnum():
-        raise HTTPException(status_code=400, detail="video_id không hợp lệ")
+    _check_video_id(video_id)
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise HTTPException(status_code=503, detail="MP3 stream cần FFmpeg trên server")

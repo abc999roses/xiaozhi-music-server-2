@@ -1,0 +1,38 @@
+name: Docker image
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -t music-server:ci .
+      - run: docker run -d --name music-server -p 127.0.0.1:10000:10000 music-server:ci
+      - name: Wait for the container to become healthy
+        run: |
+          for _ in $(seq 60); do
+            status=$(docker inspect -f '{{.State.Health.Status}}' music-server)
+            [ "$status" = healthy ] && exit 0
+            sleep 1
+          done
+          echo "container status: $status"
+          exit 1
+      - name: Check the image without contacting a provider
+        run: |
+          curl -fsS http://127.0.0.1:10000/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:10000/stream/bad.mp3)" = 400
+          docker exec music-server ffmpeg -version
+          test "$(docker exec music-server id -u)" != 0
+      - if: failure()
+        run: docker logs music-server

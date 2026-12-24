@@ -1,5 +1,6 @@
 """In-process HTTP contracts; includes an optional local FFmpeg regression."""
 import asyncio
+import re
 import shutil
 import subprocess
 import tempfile
@@ -218,6 +219,7 @@ class MusicHttpTests(unittest.TestCase):
         self.search.assert_called_once_with("demo", 2)
 
     def test_xiaozhi_metadata_returns_local_mp3_url(self):
+        self.enterContext(patch.object(service, "PUBLIC_BASE_URL", "", create=True))
         self.search.return_value = [service.Track(videoId=VIDEO, title="Demo", artists=["A"], youtubeUrl=SOURCE)]
         response = self.client.get("/stream_pcm", params={"song": "song", "artist": "artist"},
                                    headers={"x-forwarded-host": "public.invalid", "x-forwarded-proto": "https"})
@@ -248,6 +250,56 @@ class MusicHttpTests(unittest.TestCase):
         self.assertEqual(self.get.call_args.kwargs["headers"]["Range"], "bytes=1-2")
         upstream.close.assert_called_once_with()
         self.spawn.assert_not_awaited()
+
+    def test_search_provider_failure_is_a_safe_502(self):
+        self.search.side_effect = ConnectionError("https://provider.invalid/?key=private")
+        for path, params in (("/api/search", {"q": "demo"}), ("/stream_pcm", {"song": "demo"})):
+            with self.subTest(path=path), self.assertLogs(service.logger, "WARNING") as logs:
+                response = self.client.get(path, params=params)
+                self.assert_error(response, 502)
+                self.assertNotIn("private", response.text + "".join(logs.output))
+
+    def test_blank_search_is_rejected_without_a_provider_call(self):
+        self.assert_error(self.client.get("/api/search", params={"q": "  "}), 400)
+        self.assert_error(self.client.get("/stream_pcm", params={"song": " ", "artist": " "}), 400)
+        self.search.assert_not_called()
+
+    def test_malformed_ids_never_reach_the_provider(self):
+        for video_id in ("bad", "a" * 10, "a" * 12, "ế" * 11, "demo.123-xy"):
+            for path in (f"/api/stream/{video_id}", f"/api/audio/{video_id}", f"/stream/{video_id}.mp3"):
+                with self.subTest(path=path):
+                    self.assert_error(self.client.get(path), 400)
+        self.resolve.assert_not_called()
+
+    def test_configured_address_wins_over_forwarded_headers(self):
+        self.search.return_value = [service.Track(videoId=VIDEO, title="Demo", youtubeUrl=SOURCE)]
+        with patch.object(service, "PUBLIC_BASE_URL", "https://music.example"):
+            response = self.client.get("/stream_pcm", params={"song": "song"},
+                                       headers={"x-forwarded-host": "attacker.invalid"})
+        self.assertEqual(response.json()["audio_url"], f"https://music.example{MP3}")
+
+    def test_homepage_escapes_provider_values(self):
+        page = self.client.get("/").text
+        template = page[page.index("items.map("):page.index(".join('')")]
+        values = re.findall(r"\$\{(.*?)\}", template)
+        self.assertTrue(values)
+        for value in values:
+            with self.subTest(value=value):
+                self.assertTrue(value.startswith("esc("), "provider data is inserted into HTML without escaping")
+
+    def test_transcode_limit_refuses_then_recovers(self):
+        self.enterContext(patch.object(service, "_transcode_slots", threading.BoundedSemaphore(1), create=True))
+        self.spawn.side_effect = lambda *args, **kwargs: FakeProcess(b"frame", b"")
+        with service._transcode_slots:
+            self.assert_error(self.client.get(MP3), 503)
+            self.spawn.assert_not_awaited()
+        for _ in range(2):  # A finished stream gives its slot back.
+            self.assertEqual(self.client.get(MP3).status_code, 200)
+        self.spawn.side_effect = OSError("unavailable")
+        for _ in range(2):  # So does one that fails to start.
+            response = self.client.get(MP3)
+            self.assert_error(response, 503)
+            self.assertIn("FFmpeg", response.json()["detail"])
 
 
 class ResolverTests(unittest.TestCase):
@@ -302,8 +354,9 @@ class ResolverTests(unittest.TestCase):
                 asyncio.run(run(cancel))
 
     def test_extractor_metadata_errors(self):
-        with patch.dict(service._stream_cache, clear=True), \
-                patch.object(service.yt_dlp, "YoutubeDL") as ydl, \
+        service._stream_cache.clear()
+        self.addCleanup(service._stream_cache.clear)
+        with patch.object(service.yt_dlp, "YoutubeDL") as ydl, \
                 TestClient(service.app, raise_server_exceptions=False) as client:
             extract = ydl.return_value.__enter__.return_value.extract_info
             cases = [
@@ -319,6 +372,15 @@ class ResolverTests(unittest.TestCase):
                     self.assertEqual(resp.status_code, status)
                     self.assertTrue(resp.json()["detail"])
                     self.assertNotIn(SOURCE, resp.text)
+
+    def test_cached_stream_is_served_while_all_workers_are_busy(self):
+        cached = service.StreamResponse(videoId=VIDEO, url=SOURCE)
+        service._stream_cache.set(VIDEO, cached, 60)
+        self.addCleanup(service._stream_cache.clear)
+        for _ in range(service.RESOLVE_WORKERS):
+            self.assertTrue(service._resolver_slots.acquire(blocking=False))
+            self.addCleanup(service._resolver_slots.release)
+        self.assertEqual(asyncio.run(service._resolve_stream(VIDEO)).url, SOURCE)
 
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "local FFmpeg not installed")

@@ -282,6 +282,9 @@ _resolver_slots = BoundedSemaphore(RESOLVE_WORKERS)
 
 
 async def _resolve_stream(video_id: str) -> StreamResponse:
+    cached = _stream_cache.get(video_id)
+    if cached is not None:
+        return cached  # No provider call, so no worker slot is needed.
     if not _resolver_slots.acquire(blocking=False):
         raise HTTPException(status_code=503, detail="Bộ phân giải âm thanh đang bận")
     try:

@@ -321,6 +321,15 @@ class ResolverTests(unittest.TestCase):
                     self.assertTrue(resp.json()["detail"])
                     self.assertNotIn(SOURCE, resp.text)
 
+    def test_cached_stream_is_served_while_all_workers_are_busy(self):
+        cached = service.StreamResponse(videoId=VIDEO, url=SOURCE)
+        service._stream_cache.set(VIDEO, cached, 60)
+        self.addCleanup(service._stream_cache.clear)
+        for _ in range(service.RESOLVE_WORKERS):
+            self.assertTrue(service._resolver_slots.acquire(blocking=False))
+            self.addCleanup(service._resolver_slots.release)
+        self.assertEqual(asyncio.run(service._resolve_stream(VIDEO)).url, SOURCE)
+
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "local FFmpeg not installed")
 class LocalFFmpegTests(unittest.TestCase):

@@ -5,7 +5,7 @@ Work on a topic branch, not directly on the deployment branch. Keep each change 
 ## Before review
 
 1. Read the applicable repository instructions and inspect `git diff`. Do not commit environment files, signed audio URLs, secrets, local host settings or captured media.
-2. Add or update **offline** tests. Stub upstream network and FFmpeg boundaries; use synthetic fixtures you can share. A real provider, Render service, Raspberry Pi runner or physical device is not a substitute for local tests.
+2. Add or update **offline** tests. Stub upstream network and FFmpeg boundaries; use synthetic fixtures you can share. A real provider, Render service or physical device is not a substitute for local tests.
 3. In the pull request, name the base commit, the tests actually run, and anything unverified. Record deployment implications and a rollback target. Do not dispatch a deployment or reconfigure a live service to validate a contribution. See [SECURITY.md](SECURITY.md) for sensitive findings.
 
 ## Provenance and reuse

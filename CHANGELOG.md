@@ -4,6 +4,7 @@
 
 This section describes the local stabilization changes relative to `360c370b6401d611c9508bc4736b9327f32b032c`, not a production release.
 
+- Remove the workflow that rebuilt a Raspberry Pi on every push to `master`. It stopped the running container before building, and it needed a self-hosted runner, which is unsafe on a public repository.
 - MP3 responses: check for invalid IDs, missing FFmpeg, upstream lookup failures, and first output bytes before committing a successful response. The intent is to return an HTTP error for startup failures instead of an empty 200. Once audio has started, the status cannot be changed; downstream interruptions terminate the stream.
 - Suppress standalone ID3 tags so a zero-sample source produces a startup 502 rather than a metadata-only 200. Add an offline synthetic WAV test when FFmpeg is available.
 - Bound provider URL lookups to four active workers per process. Return 503 when full, retain capacity accounting after HTTP timeout/cancellation, and return a sanitized 502 for malformed provider format data.

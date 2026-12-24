@@ -8,6 +8,7 @@ This section describes the local stabilization changes relative to `360c370b6401
 - Remove the workflow that rebuilt a Raspberry Pi on every push to `master`. It stopped the running container before building, and it needed a self-hosted runner, which is unsafe on a public repository.
 - Add a container health check on `/health`, so `docker ps` and Compose report an unresponsive process.
 - Ignore an invalid integer setting with a warning instead of failing to start; accept spaces in comma-separated settings.
+- Limit each in-process cache to 256 entries and drop expired ones. Previously the caches grew until a restart.
 - MP3 responses: check for invalid IDs, missing FFmpeg, upstream lookup failures, and first output bytes before committing a successful response. The intent is to return an HTTP error for startup failures instead of an empty 200. Once audio has started, the status cannot be changed; downstream interruptions terminate the stream.
 - Suppress standalone ID3 tags so a zero-sample source produces a startup 502 rather than a metadata-only 200. Add an offline synthetic WAV test when FFmpeg is available.
 - Bound provider URL lookups to four active workers per process. Return 503 when full, retain capacity accounting after HTTP timeout/cancellation, and return a sanitized 502 for malformed provider format data.

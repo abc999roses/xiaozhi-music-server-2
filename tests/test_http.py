@@ -302,8 +302,9 @@ class ResolverTests(unittest.TestCase):
                 asyncio.run(run(cancel))
 
     def test_extractor_metadata_errors(self):
-        with patch.dict(service._stream_cache, clear=True), \
-                patch.object(service.yt_dlp, "YoutubeDL") as ydl, \
+        service._stream_cache.clear()
+        self.addCleanup(service._stream_cache.clear)
+        with patch.object(service.yt_dlp, "YoutubeDL") as ydl, \
                 TestClient(service.app, raise_server_exceptions=False) as client:
             extract = ydl.return_value.__enter__.return_value.extract_info
             cases = [

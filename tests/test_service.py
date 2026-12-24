@@ -1,7 +1,7 @@
 """Offline unit tests for settings, caching and provider data handling."""
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import app as service
 
@@ -23,6 +23,38 @@ class SettingsTests(unittest.TestCase):
         with patch.dict(os.environ, {"DEMO": "https://a.example, https://b.example,"}):
             self.assertEqual(service._list_env("DEMO", "*"), ["https://a.example", "https://b.example"])
         self.assertEqual(service._list_env("DEMO_UNSET", "*"), ["*"])
+
+
+
+class CacheTests(unittest.TestCase):
+    def setUp(self):
+        service._search_cache.clear()
+        self.addCleanup(service._search_cache.clear)
+
+    def test_distinct_searches_do_not_grow_without_limit(self):
+        client = Mock()
+        client.search.return_value = [{"videoId": "demo_123-xy", "title": "Demo"}]
+        with patch.object(service, "music_client", return_value=client):
+            for number in range(service.CACHE_ENTRIES + 50):
+                service._search_sync(f"query {number}", 1)
+            self.assertEqual(len(service._search_cache), service.CACHE_ENTRIES)
+            calls = client.search.call_count
+            service._search_sync(f"query {number}", 1)
+            self.assertEqual(client.search.call_count, calls, "recent search was not cached")
+
+    def test_expired_entry_is_removed(self):
+        cache = service._TTLCache(2)
+        cache.set("a", 1, 0)
+        self.assertIsNone(cache.get("a"))
+        self.assertEqual(len(cache), 0)
+
+    def test_least_recently_used_entry_is_dropped(self):
+        cache = service._TTLCache(2)
+        cache.set("a", 1, 60)
+        cache.set("b", 2, 60)
+        cache.get("a")
+        cache.set("c", 3, 60)
+        self.assertEqual([cache.get(key) for key in "abc"], [1, None, 3])
 
 
 if __name__ == "__main__":

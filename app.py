@@ -8,11 +8,12 @@ import os
 import shutil
 import subprocess
 import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from functools import lru_cache
-from threading import BoundedSemaphore
-from typing import Any
+from threading import BoundedSemaphore, Lock
+from typing import Any, Generic, TypeVar
 
 import requests
 import yt_dlp
@@ -94,8 +95,46 @@ def music_client() -> YTMusic:
     return YTMusic()
 
 
-_search_cache: dict[str, tuple[float, list[Track]]] = {}
-_stream_cache: dict[str, tuple[float, StreamResponse]] = {}
+T = TypeVar("T")
+
+
+class _TTLCache(Generic[T]):
+    """Bounded cache that drops the least recently used entry when full."""
+
+    def __init__(self, max_entries: int) -> None:
+        self._max_entries = max_entries
+        self._entries: OrderedDict[str, tuple[float, T]] = OrderedDict()
+        self._lock = Lock()  # Search and resolver threads share the caches.
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def get(self, key: str) -> T | None:
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return None
+            if entry[0] <= time.monotonic():
+                del self._entries[key]
+                return None
+            self._entries.move_to_end(key)
+            return entry[1]
+
+    def set(self, key: str, value: T, ttl: float) -> None:
+        with self._lock:
+            self._entries[key] = (time.monotonic() + ttl, value)
+            self._entries.move_to_end(key)
+            while len(self._entries) > self._max_entries:
+                self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+
+CACHE_ENTRIES = 256
+_search_cache: _TTLCache[list[Track]] = _TTLCache(CACHE_ENTRIES)
+_stream_cache: _TTLCache[StreamResponse] = _TTLCache(CACHE_ENTRIES)
 SEARCH_TTL = _int_env("SEARCH_CACHE_TTL", 300)
 STREAM_TTL = _int_env("STREAM_CACHE_TTL", 180)
 YOUTUBE_PLAYER_CLIENTS = _list_env("YOUTUBE_PLAYER_CLIENTS", "tv_embedded,web_safari,android_vr")
@@ -121,13 +160,12 @@ def _track(item: dict[str, Any]) -> Track:
 
 
 def _search_sync(query: str, limit: int) -> list[Track]:
-    now = time.monotonic()
     cached = _search_cache.get(query)
-    if cached and cached[0] > now:
-        return cached[1][:limit]
+    if cached is not None:
+        return cached[:limit]
     results = music_client().search(query, filter="songs")
     tracks = [_track(item) for item in results if item.get("videoId")]
-    _search_cache[query] = (now + SEARCH_TTL, tracks)
+    _search_cache.set(query, tracks, SEARCH_TTL)
     return tracks[:limit]
 
 
@@ -141,10 +179,9 @@ class _QuietExtractorLogger:
 
 
 def _resolve_stream_sync(video_id: str) -> StreamResponse:
-    now = time.monotonic()
     cached = _stream_cache.get(video_id)
-    if cached and cached[0] > now:
-        return cached[1]
+    if cached is not None:
+        return cached
     info = None
     provider_blocked = False
     for player_client in YOUTUBE_PLAYER_CLIENTS:
@@ -193,7 +230,7 @@ def _resolve_stream_sync(video_id: str) -> StreamResponse:
         # A malformed upstream payload is not an application failure. Do not
         # expose validation details, which can contain temporary source URLs.
         raise HTTPException(status_code=502, detail="Dữ liệu âm thanh từ nhà cung cấp không hợp lệ") from None
-    _stream_cache[video_id] = (now + STREAM_TTL, response)
+    _stream_cache.set(video_id, response, STREAM_TTL)
     return response
 
 

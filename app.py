@@ -176,6 +176,9 @@ def _search_sync(query: str, limit: int) -> list[Track]:
 
 
 async def _search(query: str, limit: int) -> list[Track]:
+    query = query.strip()
+    if not query:
+        raise HTTPException(status_code=400, detail="Từ khóa tìm kiếm không được để trống")
     try:
         return await asyncio.to_thread(_search_sync, query, limit)
     except Exception as exc:
@@ -275,14 +278,13 @@ async def health() -> dict[str, str]:
 
 @app.get("/api/search", response_model=list[Track])
 async def search(q: str = Query(min_length=1, max_length=200), limit: int = Query(default=20, ge=1, le=50)) -> list[Track]:
-    return await _search(q.strip(), limit)
+    return await _search(q, limit)
 
 
 @app.get("/stream_pcm", response_model=XiaozhiStreamResponse)
 async def xiaozhi_stream_pcm(request: Request, song: str = Query(min_length=1, max_length=160), artist: str = Query(default="", max_length=160)) -> XiaozhiStreamResponse:
     """Xiaozhi-compatible search contract. The returned URL is MP3."""
-    query = f"{song} {artist}".strip()
-    tracks = await _search(query, 1)
+    tracks = await _search(f"{song.strip()} {artist.strip()}", 1)
     if not tracks:
         return XiaozhiStreamResponse(title=song, artist=artist, audio_url="")
     track = tracks[0]

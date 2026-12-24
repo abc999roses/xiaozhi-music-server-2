@@ -257,6 +257,11 @@ class MusicHttpTests(unittest.TestCase):
                 self.assert_error(response, 502)
                 self.assertNotIn("private", response.text + "".join(logs.output))
 
+    def test_blank_search_is_rejected_without_a_provider_call(self):
+        self.assert_error(self.client.get("/api/search", params={"q": "  "}), 400)
+        self.assert_error(self.client.get("/stream_pcm", params={"song": " ", "artist": " "}), 400)
+        self.search.assert_not_called()
+
 
 class ResolverTests(unittest.TestCase):
     def test_capacity_stays_occupied_until_worker_exits(self):

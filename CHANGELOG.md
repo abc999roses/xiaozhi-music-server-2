@@ -13,6 +13,7 @@ This section describes the local stabilization changes relative to `360c370b6401
 - Report the remaining lifetime in `expiresIn` when a stream comes from the cache.
 - Accept search results whose artists or title are null.
 - Return a JSON 502 from `/api/search` and `/stream_pcm` when the provider fails, instead of a plain-text 500.
+- Reject a search query that contains only spaces with HTTP 400.
 - MP3 responses: check for invalid IDs, missing FFmpeg, upstream lookup failures, and first output bytes before committing a successful response. The intent is to return an HTTP error for startup failures instead of an empty 200. Once audio has started, the status cannot be changed; downstream interruptions terminate the stream.
 - Suppress standalone ID3 tags so a zero-sample source produces a startup 502 rather than a metadata-only 200. Add an offline synthetic WAV test when FFmpeg is available.
 - Bound provider URL lookups to four active workers per process. Return 503 when full, retain capacity accounting after HTTP timeout/cancellation, and return a sanitized 502 for malformed provider format data.

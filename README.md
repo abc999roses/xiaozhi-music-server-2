@@ -37,8 +37,8 @@ All three routes that resolve source audio share four extractor slots per server
 | Route | Result |
 |---|---|
 | `/health` | Process responds. Does not test provider access, the decoder, or audio quality. |
-| `/api/search?q=...&limit=20` | Song metadata list; limit 1–50. |
-| `/stream_pcm?song=...&artist=...` | XiaoZhi lookup; artist is optional. On a match, play `audio_url`; an empty value means no match. |
+| `/api/search?q=...&limit=20` | Song metadata list; limit 1–50. HTTP 502 when the provider fails. |
+| `/stream_pcm?song=...&artist=...` | XiaoZhi lookup; artist is optional. On a match, play `audio_url`; an empty value means no match, HTTP 502 means the lookup failed. |
 | `/stream/{video_id}.mp3` | FFmpeg transcodes to MP3 for the device. |
 | `/api/stream/{video_id}` | JSON with a temporary upstream URL; not the audio bytes. |
 | `/api/audio/{video_id}` | Proxies provider audio bytes; encoding depends on the source. |
@@ -85,7 +85,7 @@ Ba endpoint cần phân giải URL âm thanh dùng chung tối đa bốn tác v�
 
 ### Luồng gọi API
 
-Gọi `GET /stream_pcm?song=...&artist=...` (có thể bỏ `artist`). Nếu `audio_url` rỗng thì không có kết quả, không gọi tiếp; nếu có, phát `/stream/{video_id}.mp3`. Trình duyệt có thể dùng `/api/search?q=...&limit=20` để tra metadata (giới hạn 1–50) và `/api/audio/{video_id}` để nhận luồng âm thanh gốc. `/api/stream/{video_id}` chỉ trả JSON chứa URL tạm thời. Không ghi URL này vào log, issue hoặc firmware. `/health` báo tiến trình đang đáp ứng, không chứng minh phần tìm kiếm, nguồn nhạc hoặc bộ giải mã hoạt động.
+Gọi `GET /stream_pcm?song=...&artist=...` (có thể bỏ `artist`). Nếu `audio_url` rỗng thì không có kết quả, không gọi tiếp; HTTP 502 nghĩa là nhà cung cấp lỗi; nếu có, phát `/stream/{video_id}.mp3`. Trình duyệt có thể dùng `/api/search?q=...&limit=20` để tra metadata (giới hạn 1–50) và `/api/audio/{video_id}` để nhận luồng âm thanh gốc. `/api/stream/{video_id}` chỉ trả JSON chứa URL tạm thời. Không ghi URL này vào log, issue hoặc firmware. `/health` báo tiến trình đang đáp ứng, không chứng minh phần tìm kiếm, nguồn nhạc hoặc bộ giải mã hoạt động.
 
 ### Trước khi triển khai và cách quay lui
 

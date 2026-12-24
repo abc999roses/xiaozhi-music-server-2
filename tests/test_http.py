@@ -249,6 +249,14 @@ class MusicHttpTests(unittest.TestCase):
         upstream.close.assert_called_once_with()
         self.spawn.assert_not_awaited()
 
+    def test_search_provider_failure_is_a_safe_502(self):
+        self.search.side_effect = ConnectionError("https://provider.invalid/?key=private")
+        for path, params in (("/api/search", {"q": "demo"}), ("/stream_pcm", {"song": "demo"})):
+            with self.subTest(path=path), self.assertLogs(service.logger, "WARNING") as logs:
+                response = self.client.get(path, params=params)
+                self.assert_error(response, 502)
+                self.assertNotIn("private", response.text + "".join(logs.output))
+
 
 class ResolverTests(unittest.TestCase):
     def test_capacity_stays_occupied_until_worker_exits(self):

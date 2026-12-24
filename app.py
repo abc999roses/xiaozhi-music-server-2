@@ -175,6 +175,15 @@ def _search_sync(query: str, limit: int) -> list[Track]:
     return tracks[:limit]
 
 
+async def _search(query: str, limit: int) -> list[Track]:
+    try:
+        return await asyncio.to_thread(_search_sync, query, limit)
+    except Exception as exc:
+        # The message can contain request details. The type is enough to triage.
+        logger.warning("Search failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Không tìm được nhạc từ nhà cung cấp") from None
+
+
 class _QuietExtractorLogger:
     """Extractor diagnostics can contain signed media URLs. Do not emit them."""
 
@@ -266,14 +275,14 @@ async def health() -> dict[str, str]:
 
 @app.get("/api/search", response_model=list[Track])
 async def search(q: str = Query(min_length=1, max_length=200), limit: int = Query(default=20, ge=1, le=50)) -> list[Track]:
-    return await asyncio.to_thread(_search_sync, q.strip(), limit)
+    return await _search(q.strip(), limit)
 
 
 @app.get("/stream_pcm", response_model=XiaozhiStreamResponse)
 async def xiaozhi_stream_pcm(request: Request, song: str = Query(min_length=1, max_length=160), artist: str = Query(default="", max_length=160)) -> XiaozhiStreamResponse:
     """Xiaozhi-compatible search contract. The returned URL is MP3."""
     query = f"{song} {artist}".strip()
-    tracks = await asyncio.to_thread(_search_sync, query, 1)
+    tracks = await _search(query, 1)
     if not tracks:
         return XiaozhiStreamResponse(title=song, artist=artist, audio_url="")
     track = tracks[0]

@@ -1,5 +1,5 @@
 fastapi==0.115.6
 uvicorn[standard]==0.34.0
-yt-dlp==2026.10.26
+yt-dlp==2026.12.12
 ytmusicapi==1.12.3
 requests==2.34.2

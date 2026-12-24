@@ -75,8 +75,18 @@ class XiaozhiStreamResponse(BaseModel):
     video_id: str | None = None
 
 
+# Render sets RENDER_EXTERNAL_URL by itself.
+PUBLIC_BASE_URL = (os.getenv("PUBLIC_BASE_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+
+
 def public_base_url(request: Request) -> str:
-    """Build an externally reachable URL when Render terminates TLS upstream."""
+    """Return the address that the device should call for audio.
+
+    Without a configured address this relies on request headers, which any
+    client can set. That is acceptable on a LAN, not on a public server.
+    """
+    if PUBLIC_BASE_URL:
+        return PUBLIC_BASE_URL
     proto = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip()
     host = request.headers.get("x-forwarded-host", request.headers.get("host", request.url.netloc)).split(",")[0].strip()
     return f"{proto}://{host}".rstrip("/")

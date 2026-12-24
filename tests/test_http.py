@@ -218,6 +218,7 @@ class MusicHttpTests(unittest.TestCase):
         self.search.assert_called_once_with("demo", 2)
 
     def test_xiaozhi_metadata_returns_local_mp3_url(self):
+        self.enterContext(patch.object(service, "PUBLIC_BASE_URL", "", create=True))
         self.search.return_value = [service.Track(videoId=VIDEO, title="Demo", artists=["A"], youtubeUrl=SOURCE)]
         response = self.client.get("/stream_pcm", params={"song": "song", "artist": "artist"},
                                    headers={"x-forwarded-host": "public.invalid", "x-forwarded-proto": "https"})
@@ -268,6 +269,13 @@ class MusicHttpTests(unittest.TestCase):
                 with self.subTest(path=path):
                     self.assert_error(self.client.get(path), 400)
         self.resolve.assert_not_called()
+
+    def test_configured_address_wins_over_forwarded_headers(self):
+        self.search.return_value = [service.Track(videoId=VIDEO, title="Demo", youtubeUrl=SOURCE)]
+        with patch.object(service, "PUBLIC_BASE_URL", "https://music.example"):
+            response = self.client.get("/stream_pcm", params={"song": "song"},
+                                       headers={"x-forwarded-host": "attacker.invalid"})
+        self.assertEqual(response.json()["audio_url"], f"https://music.example{MP3}")
 
 
 class ResolverTests(unittest.TestCase):

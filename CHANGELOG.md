@@ -15,6 +15,7 @@ This section describes the local stabilization changes relative to `360c370b6401
 - Return a JSON 502 from `/api/search` and `/stream_pcm` when the provider fails, instead of a plain-text 500.
 - Reject a search query that contains only spaces with HTTP 400.
 - Fill in `mimeType` on `/api/stream`. It was always null.
+- Reject video IDs that are not 11 ASCII letters, digits, `-` or `_` before contacting the provider.
 - MP3 responses: check for invalid IDs, missing FFmpeg, upstream lookup failures, and first output bytes before committing a successful response. The intent is to return an HTTP error for startup failures instead of an empty 200. Once audio has started, the status cannot be changed; downstream interruptions terminate the stream.
 - Suppress standalone ID3 tags so a zero-sample source produces a startup 502 rather than a metadata-only 200. Add an offline synthetic WAV test when FFmpeg is available.
 - Bound provider URL lookups to four active workers per process. Return 503 when full, retain capacity accounting after HTTP timeout/cancellation, and return a sanitized 502 for malformed provider format data.

@@ -262,6 +262,13 @@ class MusicHttpTests(unittest.TestCase):
         self.assert_error(self.client.get("/stream_pcm", params={"song": " ", "artist": " "}), 400)
         self.search.assert_not_called()
 
+    def test_malformed_ids_never_reach_the_provider(self):
+        for video_id in ("bad", "a" * 10, "a" * 12, "ế" * 11, "demo.123-xy"):
+            for path in (f"/api/stream/{video_id}", f"/api/audio/{video_id}", f"/stream/{video_id}.mp3"):
+                with self.subTest(path=path):
+                    self.assert_error(self.client.get(path), 400)
+        self.resolve.assert_not_called()
+
 
 class ResolverTests(unittest.TestCase):
     def test_capacity_stays_occupied_until_worker_exits(self):

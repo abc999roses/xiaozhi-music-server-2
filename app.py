@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -335,18 +336,24 @@ async def _resolve_stream(video_id: str) -> StreamResponse:
         raise HTTPException(status_code=502, detail="Nhà cung cấp âm thanh không phản hồi") from None
 
 
+VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+
+
+def _check_video_id(video_id: str) -> None:
+    if not VIDEO_ID.fullmatch(video_id):
+        raise HTTPException(status_code=400, detail="video_id không hợp lệ")
+
+
 @app.get("/api/stream/{video_id}", response_model=StreamResponse)
 async def stream(video_id: str) -> StreamResponse:
-    if len(video_id) < 6 or len(video_id) > 20 or not video_id.replace("-", "").replace("_", "").isalnum():
-        raise HTTPException(status_code=400, detail="video_id không hợp lệ")
+    _check_video_id(video_id)
     return await _resolve_stream(video_id)
 
 
 @app.get("/api/audio/{video_id}")
 async def audio(video_id: str, request: Request) -> StreamingResponse:
     """Proxy actual audio bytes so simple ESP32 HTTP clients can decode them."""
-    if len(video_id) < 6 or len(video_id) > 20 or not video_id.replace("-", "").replace("_", "").isalnum():
-        raise HTTPException(status_code=400, detail="video_id không hợp lệ")
+    _check_video_id(video_id)
     stream_info = await _resolve_stream(video_id)
     headers = {"User-Agent": "Mozilla/5.0", "Accept": "*/*"}
     if request.headers.get("range"):
@@ -465,8 +472,7 @@ class _MP3Response(StreamingResponse):
 @app.get("/stream/{video_id}.mp3")
 async def mp3_stream(video_id: str) -> StreamingResponse:
     """Transcode the provider stream to MP3 for XiaoZhi's libhelix-mp3."""
-    if len(video_id) < 6 or len(video_id) > 20 or not video_id.replace("-", "").replace("_", "").isalnum():
-        raise HTTPException(status_code=400, detail="video_id không hợp lệ")
+    _check_video_id(video_id)
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise HTTPException(status_code=503, detail="MP3 stream cần FFmpeg trên server")

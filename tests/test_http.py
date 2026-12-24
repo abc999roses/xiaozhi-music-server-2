@@ -1,5 +1,6 @@
 """In-process HTTP contracts; includes an optional local FFmpeg regression."""
 import asyncio
+import re
 import shutil
 import subprocess
 import tempfile
@@ -276,6 +277,15 @@ class MusicHttpTests(unittest.TestCase):
             response = self.client.get("/stream_pcm", params={"song": "song"},
                                        headers={"x-forwarded-host": "attacker.invalid"})
         self.assertEqual(response.json()["audio_url"], f"https://music.example{MP3}")
+
+    def test_homepage_escapes_provider_values(self):
+        page = self.client.get("/").text
+        template = page[page.index("items.map("):page.index(".join('')")]
+        values = re.findall(r"\$\{(.*?)\}", template)
+        self.assertTrue(values)
+        for value in values:
+            with self.subTest(value=value):
+                self.assertTrue(value.startswith("esc("), "provider data is inserted into HTML without escaping")
 
 
 class ResolverTests(unittest.TestCase):

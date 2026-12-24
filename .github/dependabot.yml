@@ -1,0 +1,21 @@
+version: 2
+updates:
+  # yt-dlp has to follow provider changes closely, so check Python weekly.
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      web-framework:
+        patterns:
+          - fastapi
+          - uvicorn
+          - httpx
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly

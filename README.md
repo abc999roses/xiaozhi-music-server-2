@@ -53,6 +53,7 @@ All three routes that resolve source audio share four extractor slots per server
 | `PUBLIC_BASE_URL` | empty / trống | Address used in `audio_url`, for example `https://music.example.org`. Set it on a public server; otherwise the address comes from request headers. On Render it defaults to `RENDER_EXTERNAL_URL` / Địa chỉ dùng trong `audio_url`. Nên đặt khi server mở ra internet; nếu trống, địa chỉ lấy từ header của yêu cầu. Trên Render, mặc định là `RENDER_EXTERNAL_URL`. |
 | `SEARCH_CACHE_TTL` | `300` | In-process metadata cache lifetime, seconds / Thời gian cache kết quả tìm kiếm trong tiến trình (giây). |
 | `STREAM_CACHE_TTL` | `180` | In-process URL cache lifetime, seconds / Thời gian cache URL trong tiến trình (giây); not a guarantee of provider URL validity. |
+| `MAX_TRANSCODES` | `8` | MP3 streams encoded at the same time; one more gets HTTP 503. Lower it on a small host / Số luồng MP3 mã hoá cùng lúc; luồng tiếp theo nhận HTTP 503. Giảm bớt trên máy yếu. |
 | `YOUTUBE_PLAYER_CLIENTS` | `default,web_safari,android_vr` | yt-dlp player clients, tried in order; `default` is the extractor's own choice / Các client của yt-dlp, thử lần lượt; `default` là lựa chọn của chính yt-dlp. |
 
 Use full trusted origins for browser clients (e.g. `https://music.example.org`). CORS is not authentication. Supply applicable variables to the container explicitly; editing a shell file alone does not change a running process. No account cookie or API key is needed by the baseline.

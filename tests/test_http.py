@@ -287,6 +287,20 @@ class MusicHttpTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertTrue(value.startswith("esc("), "provider data is inserted into HTML without escaping")
 
+    def test_transcode_limit_refuses_then_recovers(self):
+        self.enterContext(patch.object(service, "_transcode_slots", threading.BoundedSemaphore(1), create=True))
+        self.spawn.side_effect = lambda *args, **kwargs: FakeProcess(b"frame", b"")
+        with service._transcode_slots:
+            self.assert_error(self.client.get(MP3), 503)
+            self.spawn.assert_not_awaited()
+        for _ in range(2):  # A finished stream gives its slot back.
+            self.assertEqual(self.client.get(MP3).status_code, 200)
+        self.spawn.side_effect = OSError("unavailable")
+        for _ in range(2):  # So does one that fails to start.
+            response = self.client.get(MP3)
+            self.assert_error(response, 503)
+            self.assertIn("FFmpeg", response.json()["detail"])
+
 
 class ResolverTests(unittest.TestCase):
     def test_capacity_stays_occupied_until_worker_exits(self):

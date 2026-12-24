@@ -397,6 +397,8 @@ async def audio(video_id: str, request: Request) -> StreamingResponse:
 
 FFMPEG_READ_TIMEOUT = 20  # seconds without any output, not a limit on song length
 FFMPEG_STOP_TIMEOUT = 3
+MAX_TRANSCODES = _int_env("MAX_TRANSCODES", 8, minimum=1)
+_transcode_slots = BoundedSemaphore(MAX_TRANSCODES)
 
 
 async def _stop_ffmpeg(process: asyncio.subprocess.Process) -> None:
@@ -419,6 +421,16 @@ class _MP3Response(StreamingResponse):
         self.url = url
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if not _transcode_slots.acquire(blocking=False):
+            response = JSONResponse({"detail": "Server đang phát tối đa số luồng MP3"}, status_code=503)
+            await response(scope, receive, send)
+            return
+        try:
+            await self._stream(scope, receive, send)
+        finally:
+            _transcode_slots.release()
+
+    async def _stream(self, scope: Scope, receive: Receive, send: Send) -> None:
         # A single listener covers both startup and streaming. Relying on the
         # default listener would leave the child running during preflight.
         async with create_task_group() as group:

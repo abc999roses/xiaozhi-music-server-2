@@ -28,7 +28,7 @@ python -m pip install -r requirements-test.txt
 python -m unittest discover -s tests -v
 ```
 
-Dependency installation needs a package source; the tests themselves use no network, account or live provider. If FFmpeg is installed, they also encode and decode a generated local WAV. The pull-request workflow runs these commands; it does not deploy.
+Dependency installation needs a package source; the tests themselves use no network, account or live provider. If FFmpeg is installed, they also encode and decode a generated local WAV. The workflow runs these commands on pull requests and on pushes to `master`; it does not deploy.
 
 All three routes that resolve source audio share four extractor slots per server process. At capacity a new lookup gets HTTP 503 without queuing. After 30 seconds the HTTP wait returns 502; that timeout cannot stop a running provider thread, so its slot remains occupied until it exits.
 
@@ -79,7 +79,7 @@ Hai lệnh Docker ở phần [Try it locally](#try-it-locally) tạo image trên
 
 Nếu không dùng Docker, dùng Python 3.11 trong môi trường ảo, cài `requirements.txt` và chạy lệnh Uvicorn ở phần tiếng Anh. Cần cài thêm FFmpeg để phát MP3.
 
-Chạy hai lệnh ở phần [Run the tests](#run-the-tests) trong môi trường ảo. Chỉ bước cài phụ thuộc cần nguồn gói; khi chạy test không gọi mạng hay nhà cung cấp. Nếu máy có FFmpeg, bộ test cũng kiểm tra mã hoá và giải mã WAV tổng hợp. Workflow pull request chạy test, không triển khai.
+Chạy hai lệnh ở phần [Run the tests](#run-the-tests) trong môi trường ảo. Chỉ bước cài phụ thuộc cần nguồn gói; khi chạy test không gọi mạng hay nhà cung cấp. Nếu máy có FFmpeg, bộ test cũng kiểm tra mã hoá và giải mã WAV tổng hợp. Workflow chạy test trên pull request và khi push lên `master`, không triển khai.
 
 Ba endpoint cần phân giải URL âm thanh dùng chung tối đa bốn tác vụ mỗi tiến trình. Khi hết chỗ, yêu cầu mới nhận 503, không xếp hàng. Sau 30 giây chờ, HTTP trả 502 nhưng không thể ngắt thread của nhà cung cấp; chỉ khi tác vụ thực sự kết thúc mới nhả chỗ.
 
